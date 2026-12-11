@@ -7,7 +7,7 @@ SEC filing narrative and XBRL financial data — with a citation on every claim.
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 > 🚧 **In progress** — building in public, shipping 25 Dec 2026.
-> [Design doc](docs/DESIGN.md) · Live demo: _coming Day 13_
+> [Design doc](docs/Design.md) · Live demo: _coming Day 13_
 
 ---
 
@@ -61,7 +61,7 @@ docker compose up
 
 ## Documentation
 
-- [Design doc](docs/DESIGN.md) — problem, users, architecture, decisions, rejected alternatives
+- [Design doc](docs/Design.md) — problem, users, architecture, decisions, rejected alternatives
 - [Evaluation methodology](docs/EVALUATION.md) — golden set construction, metrics, baselines
 - [Failure analysis](docs/FAILURES.md) — what breaks, why, and what I fixed
 
