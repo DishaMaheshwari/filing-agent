@@ -1,14 +1,70 @@
-# filing-agent
+## FilingAgent
 
-1. Problem
+Answers analyst-grade questions about public companies by routing between
+SEC filing narrative and XBRL financial data — with a citation on every claim.
 
-Sell-side and buy-side equity analysts cover 15–20 companies each and have to defend a rating with evidence from the filings. One of the questions that most often decides a rating change is whether a company's disclosed risks moved in step with its profitability — because the interesting cases are the mismatches: margin compressing with no corresponding change in risk language, or a new risk factor appearing before the numbers deteriorate. Answering it today means reading hundreds of pages of narrative disclosure and separately pulling financial figures out of statements, per company, and the workload is bursty: during earnings season hundreds of filings land inside a two-week window while the market is already repricing. The difficulty is not document length. It is that the question decomposes into two sub-questions whose answers live in different places — the risk language in the filing's narrative sections, the margin in the tagged XBRL financial data — and the answer only exists once those two results are aligned to the same periods and joined. That decomposition, tool selection and join is what an agent does and a single retrieval call cannot, and grounding every claim in a cited filing section is what makes the output defensible enough to put in a note.
+![CI](https://github.com/DishaMaheshwari/filing-agent/actions/workflows/ci.yml/badge.svg)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-2. Who it's for, and non-goals
-3. Three example questions
-4. Data
-5. Architecture
-6. Design decisions and rejected alternatives
-7. Evaluation plan
-8. Success criteria
-9. Limitations
+> 🚧 **In progress** — building in public, shipping 25 Dec 2026.
+> [Design doc](docs/DESIGN.md) · Live demo: _coming Day 13_
+
+---
+
+## The problem
+
+Equity analysts cover 15–20 companies and defend a rating with evidence from
+filings. The questions that decide a rating change are often mismatches —
+margin compressing with no change in risk language, or a new risk factor
+appearing before the numbers move. Answering that means joining two sources:
+the narrative disclosure in the filing text, and the reported figures in
+tagged XBRL data. One retrieval call cannot do it; one SQL query cannot either.
+
+## How it works
+
+```mermaid
+flowchart LR
+  A[SEC EDGAR 10-K] --> B[Section parser<br/>Item 1A, Item 7]
+  A2[XBRL companyfacts] --> C[(Postgres<br/>financials)]
+  B --> D[Section-aware chunking]
+  D --> E[(pgvector)]
+  D --> F[(BM25)]
+  Q[Analyst question] --> G[Agent loop]
+  G -->|tool| H[Text2SQL]
+  G -->|tool| I[Hybrid retrieval<br/>+ rerank]
+  G -->|tool| J[Compare / compute]
+  H --> C
+  I --> E
+  I --> F
+  G --> K{Enough evidence?}
+  K -->|no| L[Abstain + say what is missing]
+  K -->|yes| M[Answer + citations]
+```
+
+## Results
+
+_Populated Day 9. Evaluated against a 50-question stratified suite._
+
+| System | Recall@5 | Tool accuracy | Faithfulness | Abstention F1 | $/query | p95 |
+|---|---|---|---|---|---|---|
+| BM25 only | — | — | — | — | — | — |
+| Dense only | — | — | — | — | — | — |
+| Single-shot RAG | — | — | — | — | — | — |
+| **FilingAgent** | — | — | — | — | — | — |
+
+## Quickstart
+
+```bash
+cp .env.example .env     # add one LLM API key
+docker compose up
+```
+
+## Documentation
+
+- [Design doc](docs/DESIGN.md) — problem, users, architecture, decisions, rejected alternatives
+- [Evaluation methodology](docs/EVALUATION.md) — golden set construction, metrics, baselines
+- [Failure analysis](docs/FAILURES.md) — what breaks, why, and what I fixed
+
+## Limitations
+
+Scoped to 25 companies across 2 fiscal years. Full list in the design doc.
