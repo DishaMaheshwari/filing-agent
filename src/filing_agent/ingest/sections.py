@@ -16,7 +16,7 @@ import re
 from dataclasses import dataclass
 from datetime import date
 
-from bs4 import BeautifulSoup, XMLParsedAsHTMLWarning 
+from bs4 import BeautifulSoup, NavigableString, XMLParsedAsHTMLWarning
 import warnings
 
 warnings.filterwarnings("ignore", category=XMLParsedAsHTMLWarning)
@@ -91,29 +91,101 @@ class Section:
 
 # --------------------------------------------------------------------------- parsing
 
-def html_to_txt(html):
-    """Parse with Beautiful soup or lxml; Remove script, style and hidden inline
-    XBRL header block; Split so that every element becomes its own line;
-    Normalize spaces, 3+ blank lines etc
-    """
-    #1. Parse the html
-    soup = BeautifulSoup(html, "lxml")
-    # 2. Delete the script and style tags
-    for tag in soup(["script", "style"]):
-        tag.decompose()
-    # 3. Delete the hidden inline XBRL header block
-    for tag in soup(["ix:header"]):
-        tag.decompose()
-    # 4. Split the lines so every element becomes its own line
-    text = soup.get_text("\n")
-    # 5. Clean up spces
-    text = text.replace("\xa0", " ")
-    text = re.sub(r"[ \t]+", " ", text)
-    text = "\n".join(line.strip() for line in text.splitlines())
-    # 6. Clean up blank lines
-    text = re.sub(r"\n{3,}", "\n\n", text)
+# Tags that END A LINE. Everything else (span, a, b, i, font, sup, ix:nonfraction, ...)
+# is inline and is joined to its neighbours with no break, so a word the filer split
+# across two <span>s ("RIS" + "K FACTORS") stays in one piece.
+BLOCK_TAGS = frozenset({
+    "address", "article", "aside", "blockquote", "body", "caption", "center", "dd",
+    "details", "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form",
+    "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "html", "li", "main", "nav",
+    "ol", "p", "pre", "section", "summary", "table", "tbody", "td", "tfoot", "th",
+    "thead", "tr", "ul",
+})
 
-    return text.strip()
+# In financial tables the "$" and the closing ")" / "%" often sit in cells of their own.
+_CURRENCY_CELL = re.compile(r"^[$€£¥]$")
+_TRAILING_CELL = re.compile(r"^[)%]+$")
+
+
+def _emit(node, out: list[str]) -> None:
+    """Append the text under `node` to `out`; "\\n" marks where a line ends."""
+    if isinstance(node, NavigableString):
+        # Exact type check: skips Comment, CData, <?xml ...?> and other special strings.
+        if type(node) is NavigableString:
+            # Newlines/indentation inside the source HTML are not line breaks.
+            out.append(re.sub(r"\s+", " ", node))
+        return
+    if node.name == "tr":
+        _emit_row(node, out)
+        return
+    if node.name == "br":
+        out.append("\n")
+        return
+    is_block = node.name in BLOCK_TAGS
+    if is_block:
+        out.append("\n")
+    for child in node.children:
+        _emit(child, out)
+    if is_block:
+        out.append("\n")
+
+
+def _flat(node) -> str:
+    """All the text under `node` on a single line (used for table cells)."""
+    parts: list[str] = []
+    for child in node.children:
+        _emit(child, parts)
+    return " ".join("".join(parts).split())
+
+
+def _emit_row(tr, out: list[str]) -> None:
+    """A table row becomes one line: non-empty cells joined with ' | '."""
+    cells = tr.find_all(["td", "th"], recursive=False)
+    out.append("\n")
+    if not cells:                       # malformed row: fall back to a plain walk
+        for child in tr.children:
+            _emit(child, out)
+    else:
+        filled = [(cell, text) for cell in cells if (text := _flat(cell))]
+        if len(filled) == 1:
+            # A one-cell "row" is a layout table, not data: keep its paragraphs.
+            for child in filled[0][0].children:
+                _emit(child, out)
+        else:
+            merged: list[str] = []
+            prefix = ""
+            for _, text in filled:
+                if _CURRENCY_CELL.match(text):          # "$" | "64,696" -> "$64,696"
+                    prefix += text
+                elif _TRAILING_CELL.match(text) and merged:   # "(5" | ")" -> "(5)"
+                    merged[-1] += text
+                else:
+                    merged.append(prefix + text)
+                    prefix = ""
+            if prefix:
+                merged.append(prefix)
+            out.append(" | ".join(merged))
+    out.append("\n")
+
+
+def html_to_txt(html):
+    """HTML (str or bytes) -> plain text, one block-level element or table row per line.
+
+    * script, style, <head> and the hidden inline-XBRL header are removed
+    * inline elements are joined without a break; only BLOCK_TAGS end a line
+    * a table row is one line, cells joined with ' | ' (see _emit_row)
+    * whitespace is collapsed and blank lines are dropped
+    The output is deterministic: stored char offsets index into it.
+    """
+    soup = BeautifulSoup(html, "lxml")
+    for tag in soup(["script", "style", "head", "ix:header"]):
+        tag.decompose()
+
+    out: list[str] = []
+    _emit(soup, out)
+
+    lines = (re.sub(r"[ \t]+", " ", line).strip() for line in "".join(out).split("\n"))
+    return "\n".join(line for line in lines if line)
 
 def find_headings(text: str) -> list[tuple[str, int]]:
     """Every line that starts like an 'Item X' heading -> (item_id, offset)."""

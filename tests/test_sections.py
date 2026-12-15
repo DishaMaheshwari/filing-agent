@@ -84,13 +84,63 @@ class TestHtmlToTxt:
     def test_accepts_bytes_like_the_cache_returns(self):
         assert html_to_txt(b"<p>bytes in</p>") == "bytes in"
 
-    @pytest.mark.xfail(strict=True, reason=(
-        "KNOWN ISSUE: get_text('\\n') turns every inline <span> into its own line, so a "
-        "word the filer split across spans is split in the output. Real example in the "
-        "MSFT filing: 'ITEM 1A. RIS' + 'K FACTORS'. Fix idea: join inline elements with "
-        "'' and only break on block-level tags. Remove this xfail once fixed."))
+    # ---- inline vs block: only block-level tags end a line --------------------------
+
     def test_inline_spans_do_not_split_words(self):
-        assert "RISK FACTORS" in html_to_txt("<p><span>ITEM 1A. RIS</span><span>K FACTORS</span></p>")
+        # Real example from the MSFT filing: 'ITEM 1A. RIS' + 'K FACTORS'.
+        assert html_to_txt("<p><span>ITEM 1A. RIS</span><span>K FACTORS</span></p>") == "ITEM 1A. RISK FACTORS"
+
+    def test_inline_elements_keep_their_surrounding_spaces(self):
+        assert html_to_txt("<p>one <b>two</b> three</p>") == "one two three"
+
+    def test_inline_xbrl_tags_do_not_break_lines(self):
+        html = "<p>Revenue was $<ix:nonfraction>64,696</ix:nonfraction> million</p>"
+        assert html_to_txt(html) == "Revenue was $64,696 million"
+
+    def test_newline_inside_source_text_becomes_a_space(self):
+        assert html_to_txt("<p>hello\n      world</p>") == "hello world"
+
+    def test_br_ends_a_line(self):
+        assert html_to_txt("<p>a<br>b</p>") == "a\nb"
+
+    def test_head_and_title_are_not_part_of_the_text(self):
+        assert html_to_txt("<html><head><title>T</title></head><body><p>x</p></body></html>") == "x"
+
+    # ---- tables: one line per row, cells joined with ' | ' ---------------------------
+
+    def test_table_row_becomes_one_line(self):
+        html = "<table><tr><td>Revenue</td><td>1,000</td><td>900</td></tr></table>"
+        assert html_to_txt(html) == "Revenue | 1,000 | 900"
+
+    def test_each_table_row_is_its_own_line(self):
+        html = ("<table><tr><th>Year</th><th>2025</th></tr>"
+                "<tr><td>Revenue</td><td>1,000</td></tr></table>")
+        assert html_to_txt(html) == "Year | 2025\nRevenue | 1,000"
+
+    def test_empty_cells_are_dropped(self):
+        html = "<table><tr><td>A</td><td></td><td> </td><td>B</td></tr></table>"
+        assert html_to_txt(html) == "A | B"
+
+    def test_lone_currency_cell_attaches_to_the_next_cell(self):
+        html = ("<table><tr><td>Product</td><td>$</td><td>64,696</td>"
+                "<td>$</td><td>63,946</td></tr></table>")
+        assert html_to_txt(html) == "Product | $64,696 | $63,946"
+
+    def test_lone_closing_paren_and_percent_attach_to_the_previous_cell(self):
+        html = "<table><tr><td>Change</td><td>(5</td><td>)</td><td>12</td><td>%</td></tr></table>"
+        assert html_to_txt(html) == "Change | (5) | 12%"
+
+    def test_single_cell_layout_row_is_plain_text_and_keeps_its_paragraphs(self):
+        html = "<table><tr><td><p>one</p><p>two</p></td></tr></table>"
+        assert html_to_txt(html) == "one\ntwo"
+
+    def test_nested_table_inside_a_cell_is_flattened_into_the_cell(self):
+        html = ("<table><tr><td>Outer</td><td><table><tr><td>x</td><td>y</td></tr></table></td></tr></table>")
+        assert html_to_txt(html) == "Outer | x | y"
+
+    def test_text_before_and_after_a_table_stays_on_its_own_lines(self):
+        html = "<p>before</p><table><tr><td>a</td><td>b</td></tr></table><p>after</p>"
+        assert html_to_txt(html) == "before\na | b\nafter"
 
 
 # =============================================================== layer 1: find_headings
@@ -179,6 +229,20 @@ class TestExtractFromText:
         text = "Item 7. MD&A\n" + filler(100)
         sec = extract_from_text(text, wanted=("7",))["7"]
         assert sec.char_end == len(text)
+
+    def test_inline_cross_reference_link_does_not_truncate_a_section(self):
+        # HTML-level version of the cross-reference problem: because the link is inline,
+        # its text stays inside the sentence and never starts a line.
+        html = (
+            "<body><p>Item 7. Management's Discussion</p>"
+            "<p>" + filler(8_000) + "</p>"
+            '<p>For details see <a href="#a">Item 1A. Risk Factors</a> in this report.</p>'
+            "<p>" + filler(8_000) + "</p>"
+            "<p>Item 7A. Market Risk</p><p>x</p></body>"
+        )
+        text = html_to_txt(html)
+        sec = extract_sections(html, wanted=("7",))["7"]
+        assert text[sec.char_end:].startswith("Item 7A")
 
     def test_extract_sections_html_in_sections_out(self):
         html = ("<body><p>Item 1A. Risk Factors</p><p>" + filler(60)
