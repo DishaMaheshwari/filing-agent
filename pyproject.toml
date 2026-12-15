@@ -1,0 +1,33 @@
+[project]
+name = "filing-agent"
+version = "0.1.0"
+description = "Analyst-grade Q&A over SEC filings and XBRL data, with citations."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "requests",
+    "psycopg[binary]",
+    "python-dotenv",
+    "beautifulsoup4",
+    "lxml",
+    "regex",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-ra"
+filterwarnings = [
+    # The cached 10-Ks are XHTML/iXBRL parsed with the lxml HTML parser on purpose.
+    "ignore::bs4.XMLParsedAsHTMLWarning",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
