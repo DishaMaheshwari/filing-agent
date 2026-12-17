@@ -251,14 +251,23 @@ class TestExtractFromText:
         assert sec.text.startswith("Item 1A. Risk Factors")
         assert "Unresolved" not in sec.text
 
-    @pytest.mark.xfail(strict=True, reason=(
-        "KNOWN WEAKNESS: a cross-reference that happens to start a line (easy, because "
-        "html_to_txt puts every <a>/<span> on its own line) is indistinguishable from a "
-        "heading, so it truncates the section. validate_section does NOT catch this "
-        "when the part before the cross-reference is at least the minimum length "
-        "(verified: ('ok', None) for an 8k+8k split), because the cut lands on an "
-        "'Item' line. Decide on a rule, e.g. require 'Item N' followed by '.'/title "
-        "text, then remove this xfail."))
+    def test_bare_item_line_is_not_a_heading(self):
+        # link text and repeated page headers: "Item 1A" alone on a line
+        assert find_headings("Item 1A\nItem 7\nItem 1B, 1C\n") == []
+
+    def test_real_heading_shapes_are_still_headings(self):
+        text = "Item 1A. Risk Factors\nITEM 7 MANAGEMENT'S\nItem 8: Financial\nItem 9A - Controls\nItem 2 | Properties\n"
+        assert [i for i, _ in find_headings(text)] == ["1A", "7", "8", "9A", "2"]
+
+    def test_cross_reference_with_lowercase_text_is_not_a_heading(self):
+        assert find_headings("Item 1A of this report discusses risks\nsee Item 7A, Market Risk\n") == []
+
+    def test_page_header_before_the_real_heading_is_not_part_of_the_section(self):
+        text = ("Item 7\nITEM 7. MANAGEMENT'S DISCUSSION\n" + filler(8_000)
+                + "\nPART II\nItem 7A\nITEM 7A. MARKET RISK\nx\n")
+        sec = extract_from_text(text, wanted=("7",))["7"]
+        assert sec.text.startswith("ITEM 7. MANAGEMENT")
+
     def test_cross_reference_on_its_own_line_does_not_truncate_a_section(self):
         text = (
             "Item 7. Management's Discussion\n" + filler(8_000)

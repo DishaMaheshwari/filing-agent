@@ -1,4 +1,4 @@
-"""CLI entry point: ingest XBRL financials and 10-K sections for the configured companies.
+"""CLI entry point: ingest XBRL financials, 10-K sections and chunks for the configured companies.
 
 Usage:
     python scripts/ingest.py --ticker MSFT --dry-run                   # print, touch no database
@@ -7,16 +7,19 @@ Usage:
     python scripts/ingest.py                                           # load every configured company
     python scripts/ingest.py --only financials                         # Block 2 only
     python scripts/ingest.py --only sections                           # Block 3 only (needs financials loaded)
+    python scripts/ingest.py --only chunks                             # Block 4 only (needs sections loaded)
+    python scripts/ingest.py --only chunks --dry-run                   # chunk report; reads the DB, writes nothing
 """
 
 import argparse
 import logging
 import sys
+from collections import Counter
 
 import psycopg
 
 from filing_agent import config
-from filing_agent.ingest import financials, sections
+from filing_agent.ingest import chunking, chunks, financials, sections
 from filing_agent.ingest.edgar import resolve_cik
 
 
@@ -43,11 +46,32 @@ def print_sections(rows: list[dict]) -> None:
             print(f"  END:   {one_line(r['text'][-300:])}")
 
 
+def print_chunk_report(rows: list[dict]) -> None:
+    """The Block 4 checkpoint: chunks per company and item, and a token-length histogram."""
+    if not rows:
+        print("no chunks (no valid sections found for these tickers)")
+        return
+    per = chunks.chunks_per_section(rows)
+    print(f"\n{'ticker':<7} {'FY':>4}  {'item':<4} {'chunks':>6}")
+    for (ticker, fy, item), n in sorted(per.items()):
+        print(f"{ticker:<7} {fy:>4}  {item:<4} {n:>6}")
+
+    sizes = [r["embed_tokens"] for r in rows]
+    hist = Counter(t // 50 * 50 for t in sizes)
+    print("\nembedded tokens per chunk (header and special tokens included):")
+    for b in range(0, max(sizes) // 50 * 50 + 50, 50):
+        print(f"  {b:>3}-{b + 49:<3} {hist[b]:>5}  {'#' * round(60 * hist[b] / max(hist.values()))}")
+    over = sum(t > chunking.MAX_EMBED_TOKENS for t in sizes)
+    print(f"\nchunks: {len(rows)} | sections: {len({(r['accession_no'], r['item']) for r in rows})} "
+          f"| with a table: {sum(r['has_table'] for r in rows)} | min {min(sizes)} | max {max(sizes)}")
+    print(f"over {chunking.MAX_EMBED_TOKENS} tokens: {over}" + ("" if over == 0 else "   <-- BUG: the tail is invisible to the embedder"))
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Ingest SEC XBRL financials and 10-K sections.")
+    parser = argparse.ArgumentParser(description="Ingest SEC XBRL financials, 10-K sections and chunks.")
     parser.add_argument("--ticker", help="Ingest a single ticker instead of all configured companies.")
-    parser.add_argument("--only", choices=["financials", "sections"],
-                        help="Run one block only (default: financials, then sections).")
+    parser.add_argument("--only", choices=["financials", "sections", "chunks"],
+                        help="Run one block only (default: financials, sections, then chunks).")
     parser.add_argument("--dry-run", action="store_true", help="Print the rows instead of loading them.")
     args = parser.parse_args()
 
@@ -55,23 +79,32 @@ def main() -> None:
     tickers = [args.ticker.upper()] if args.ticker else config.COMPANIES
     do_financials = args.only in (None, "financials")
     do_sections = args.only in (None, "sections")
+    do_chunks = args.only in (None, "chunks")
 
     try:
         if args.dry_run:
-            for ticker in tickers:
-                cik = resolve_cik(ticker)
-                print(f"\n{ticker} (CIK {cik})")
-                fin_rows = financials.build_rows(financials.fetch_company_facts(cik))
-                if do_financials:
-                    print_rows(ticker, fin_rows)
-                if do_sections:
-                    periods = sections.periods_from_rows(fin_rows)
-                    print_sections(sections.collect_section_rows(cik, ticker, periods))
+            if do_financials or do_sections:
+                for ticker in tickers:
+                    cik = resolve_cik(ticker)
+                    print(f"\n{ticker} (CIK {cik})")
+                    fin_rows = financials.build_rows(financials.fetch_company_facts(cik), ticker=ticker)
+                    if do_financials:
+                        print_rows(ticker, fin_rows)
+                    if do_sections:
+                        periods = sections.periods_from_rows(fin_rows)
+                        print_sections(sections.collect_section_rows(cik, ticker, periods))
+            if do_chunks:   # chunking reads the sections already stored in the database
+                chunk_rows = []
+                with psycopg.connect(config.DATABASE_URL) as conn:
+                    for ticker in tickers:
+                        chunk_rows += chunks.collect_chunk_rows(conn, resolve_cik(ticker))
+                print_chunk_report(chunk_rows)
             return
 
         with psycopg.connect(config.DATABASE_URL) as conn:
             financials.create_schema(conn)
             sections.create_schema(conn)
+            chunks.create_schema(conn)
             conn.commit()
             for ticker in tickers:
                 cik = resolve_cik(ticker)
@@ -79,6 +112,8 @@ def main() -> None:
                     financials.load_financials(cik, ticker, conn)
                 if do_sections:
                     sections.load_sections(cik, ticker, conn)
+                if do_chunks:
+                    chunks.load_chunks(cik, ticker, conn)
     except ValueError as e:
         # Includes SEC refusals (403). Stop at once: retrying a flagged IP prolongs the block.
         # Already-downloaded filings are cached, so a re-run resumes where this stopped.

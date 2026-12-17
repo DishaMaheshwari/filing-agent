@@ -57,6 +57,29 @@ DATABASE_URL: str = os.environ.get(
 CONCEPT_MAP = {
     "revenue": ["Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax", "SalesRevenueNet"],
     "operating_income": ["OperatingIncomeLoss"],
-    "net_income": ["NetIncomeLoss"],
-    "cost_of_revenue": ["CostOfRevenue", "CostOfGoodsAndServicesSold"]
+    # CAT reports "Profit" under these two instead of NetIncomeLoss: attributable to common
+    # stockholders first (the same meaning NetIncomeLoss has), ProfitLoss (includes the tiny
+    # non-controlling interest) only as the last resort.
+    "net_income": ["NetIncomeLoss", "NetIncomeLossAvailableToCommonStockholdersBasic", "ProfitLoss"],
+    # Do NOT add CostsAndExpenses here: it is total costs INCLUDING operating expenses, so it
+    # would make a gross margin of ~15% for a company whose real one is far higher.
+    "cost_of_revenue": ["CostOfRevenue", "CostOfGoodsAndServicesSold"],
+}
+
+# (ticker, metric) pairs for which SEC's company-facts data has no matching standard tag. Checked
+# against every candidate tag, not assumed. These gaps are expected, so they log at INFO; any
+# other missing metric logs a WARNING because it probably means a tag is missing from CONCEPT_MAP.
+_NO_OPERATING_INCOME = "no operating-income tag in company facts; only pre-tax income is available"
+_NO_COST_OF_REVENUE = ("no cost-of-revenue tag in company facts; the only cost tag is CostsAndExpenses, "
+                       "total costs including operating expenses (the company may use a custom tag)")
+KNOWN_ABSENT = {
+    ("CVX", "operating_income"): _NO_OPERATING_INCOME,
+    ("MRK", "operating_income"): _NO_OPERATING_INCOME,
+    ("NKE", "operating_income"): _NO_OPERATING_INCOME,
+    ("PFE", "operating_income"): _NO_OPERATING_INCOME,
+    ("XOM", "operating_income"): _NO_OPERATING_INCOME,
+    ("DE", "cost_of_revenue"): _NO_COST_OF_REVENUE,
+    ("ORCL", "cost_of_revenue"): _NO_COST_OF_REVENUE,
+    ("SBUX", "cost_of_revenue"): _NO_COST_OF_REVENUE,
+    ("XOM", "cost_of_revenue"): _NO_COST_OF_REVENUE,
 }

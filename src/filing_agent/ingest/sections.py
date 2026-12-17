@@ -25,7 +25,13 @@ from filing_agent.ingest.edgar import fetch_filing_html, list_filings
 
 log = logging.getLogger(__name__)
 
-ITEM_RE = re.compile(r"^[ \t]*item[ \t]+(\d+[a-c]?)\b", re.IGNORECASE | re.MULTILINE)
+# A heading is "Item N" at the start of a line AND followed by something on that line: a
+# '.', ':', '|' or dash, or a capitalised title. A bare "Item 1A" line is a cross-reference
+# (link text) or a repeated page header, never a heading. (?-i:[A-Z]) = a real capital.
+ITEM_RE = re.compile(
+    r"^[ \t]*item[ \t]+(\d+[a-c]?)\b(?=[ \t]*[.:|\u2013\u2014-]|[ \t]+(?-i:[A-Z]))",
+    re.IGNORECASE | re.MULTILINE,
+)
 
 WANTED = ("1A", "7")
 
@@ -354,6 +360,11 @@ def load_sections(cik: int | str, ticker: str, conn) -> dict:
 
     rows = collect_section_rows(cik_padded, ticker, periods)
     with conn.transaction():  # all-or-nothing per company
+        if rows:
+            # Filings that dropped out of scope (e.g. after a corrected fiscal-year label) must not
+            # linger; their chunks are removed with them (ON DELETE CASCADE on chunks).
+            conn.execute("DELETE FROM filing_sections WHERE cik = %s AND NOT (accession = ANY(%s))",
+                         (cik_padded, sorted({r["accession"] for r in rows})))
         upsert(conn, rows)
 
     summary = {

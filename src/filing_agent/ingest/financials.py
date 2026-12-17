@@ -2,6 +2,7 @@
 
 import json
 import logging
+from collections import Counter
 from datetime import date
 
 from filing_agent.ingest.edgar import get
@@ -10,6 +11,7 @@ from filing_agent.config import (
     COMPANY_FACTS_CACHE,
     CONCEPT_MAP,
     FISCAL_YEARS,
+    KNOWN_ABSENT,
 )
 
 log = logging.getLogger(__name__)
@@ -118,18 +120,11 @@ def flatten_facts(payload: dict, concept: str) -> list[dict]:
 
 
 def dedupe(rows: list[dict]) -> list[dict]:
-    """One row per period_end.
+    """One row per period_end, with the value from the most recently filed 10-K, so
+    restatements win (`value_accn` / `value_filed` record which filing that was).
 
-    The value comes from the most recently filed 10-K, so restatements win
-    (`value_accn` / `value_filed` record which filing that was).
-
-    The fiscal-year label, `accn` and `filed` come from the earliest 10-K that
-    reported the period, i.e. the original filing for that fiscal year. In
-    companyfacts `fy` is the *filing's* fiscal year, so a FY2023 figure repeated
-    in the FY2025 10-K carries fy=2025. `accn` is the join key to filing_sections.
-    """
+    The fiscal-year label and the original filing are NOT decided here: see period_filings()."""
     latest: dict[date, dict] = {}
-    earliest: dict[date, dict] = {}
     for row in rows:
         key = row["period_end"]
         cur = latest.get(key)
@@ -138,21 +133,44 @@ def dedupe(rows: list[dict]) -> list[dict]:
                 log.info("restated %s %s: %s -> %s (accn %s)",
                          row["concept"], key, cur["val"], row["val"], row["accn"])
             latest[key] = row
-        first = earliest.get(key)
-        if first is None or row["filed"] < first["filed"]:
-            earliest[key] = row
+    return [{**row, "value_accn": row["accn"], "value_filed": row["filed"]} for row in latest.values()]
 
-    return [
-        {
-            **latest[k],
-            "fiscal_year": earliest[k]["fy"],
-            "accn": earliest[k]["accn"],
-            "filed": earliest[k]["filed"],
-            "value_accn": latest[k]["accn"],
-            "value_filed": latest[k]["filed"],
-        }
-        for k in latest
-    ]
+
+def current_period(ends: Counter) -> str:
+    """The fiscal period a 10-K is *about*: the latest period end among those that carry at
+    least half as many facts as the most common one. The current year always has the most
+    facts or nearly as many as last year's comparison, and never fewer than half; the plain
+    most-common end picked last year's in 17 of 413 filings."""
+    top = ends.most_common(1)[0][1]
+    return max(end for end, n in ends.items() if n >= top / 2)
+
+
+def period_filings(payload: dict) -> dict[date, dict]:
+    """period_end -> the 10-K whose OWN fiscal period ends then: {"fiscal_year", "accn", "filed"}.
+
+    This is the only reliable source of the fiscal-year label and of the original filing
+    (the join key to filing_sections). Going by "the earliest filing that reported a value
+    under this tag" is wrong when a company changes tags: ORCL's FY2021 and FY2022 revenue
+    first appear under the new tag in the FY2023 10-K, so they were labelled FY2023.
+    `fy` is a property of the filing, so the filing's own `fy` is the label for its period.
+    """
+    per_accn: dict[str, dict] = {}
+    for block in payload.get("facts", {}).get("us-gaap", {}).values():
+        for entries in block["units"].values():
+            for e in entries:
+                if e.get("form") != "10-K" or e.get("fp") != "FY":
+                    continue
+                a = per_accn.setdefault(e["accn"], {"ends": Counter(), "fys": Counter(), "filed": e["filed"]})
+                a["ends"][e["end"]] += 1
+                a["fys"][e.get("fy")] += 1
+
+    out: dict[date, dict] = {}
+    for accn, a in per_accn.items():
+        end = date.fromisoformat(current_period(a["ends"]))
+        filed = date.fromisoformat(a["filed"])
+        if end not in out or filed < out[end]["filed"]:     # a 10-K/A must not replace the original
+            out[end] = {"fiscal_year": a["fys"].most_common(1)[0][0], "accn": accn, "filed": filed}
+    return out
 
 
 def extract_metric(payload: dict, candidates: list[str]) -> list[dict]:
@@ -169,15 +187,28 @@ def extract_metric(payload: dict, candidates: list[str]) -> list[dict]:
     return sorted(by_period.values(), key=lambda r: r["period_end"])
 
 
-def build_rows(payload: dict, fiscal_years: list[int] | None = None) -> list[dict]:
-    """All metric rows for one company, limited to the given fiscal years."""
+def build_rows(payload: dict, fiscal_years: list[int] | None = None, ticker: str | None = None) -> list[dict]:
+    """All metric rows for one company, limited to the given fiscal years.
+
+    A row exists only for a period that is the current period of some 10-K, and it carries
+    that 10-K's fiscal-year label and accession."""
     years = set(fiscal_years or FISCAL_YEARS)
+    own = period_filings(payload)
     out = []
     for metric, candidates in CONCEPT_MAP.items():
-        rows = [r for r in extract_metric(payload, candidates) if r["fiscal_year"] in years]
+        rows = [
+            {**r, "fiscal_year": own[r["period_end"]]["fiscal_year"],
+             "accn": own[r["period_end"]]["accn"], "filed": own[r["period_end"]]["filed"]}
+            for r in extract_metric(payload, candidates)
+            if r["period_end"] in own and own[r["period_end"]]["fiscal_year"] in years
+        ]
         if len(rows) != len(years):
-            log.warning("%s: expected %d fiscal years, found %d",
-                        metric, len(years), len(rows))
+            reason = KNOWN_ABSENT.get((ticker, metric))
+            if reason:
+                log.info("%s %s: %d of %d fiscal years (expected: %s)", ticker, metric, len(rows), len(years), reason)
+            else:
+                log.warning("%s %s: expected %d fiscal years, found %d: a tag may be missing from CONCEPT_MAP",
+                            ticker or "?", metric, len(years), len(rows))
         out += [{**r, "metric": metric} for r in rows]
     return out
 
@@ -198,9 +229,11 @@ def load_financials(cik: int | str, ticker: str, conn, fiscal_years: list[int] |
     Returns a summary: the rows written and which XBRL tags they came from.
     """
     cik_padded = str(cik).zfill(10)
-    rows = build_rows(fetch_company_facts(cik_padded), fiscal_years)
+    rows = build_rows(fetch_company_facts(cik_padded), fiscal_years, ticker)
 
     with conn.transaction():  # all-or-nothing per company
+        if rows:   # replace, don't merge: a corrected label must not leave the old rows behind
+            conn.execute("DELETE FROM financials WHERE cik = %s", (cik_padded,))
         written = upsert(conn, cik_padded, ticker, rows)
 
     concepts: dict[str, set[str]] = {}
