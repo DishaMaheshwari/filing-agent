@@ -9,6 +9,8 @@ Usage:
     python scripts/ingest.py --only sections                           # Block 3 only (needs financials loaded)
     python scripts/ingest.py --only chunks                             # Block 4 only (needs sections loaded)
     python scripts/ingest.py --only chunks --dry-run                   # chunk report; reads the DB, writes nothing
+    python scripts/ingest.py --only embeddings                         # Block 5 only (needs chunks loaded)
+    python scripts/ingest.py --only embeddings --dry-run               # how many chunks need a vector; no model load
 """
 
 import argparse
@@ -19,7 +21,7 @@ from collections import Counter
 import psycopg
 
 from filing_agent import config
-from filing_agent.ingest import chunking, chunks, financials, sections
+from filing_agent.ingest import chunking, chunks, embeddings, financials, sections
 from filing_agent.ingest.edgar import resolve_cik
 
 
@@ -68,10 +70,10 @@ def print_chunk_report(rows: list[dict]) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Ingest SEC XBRL financials, 10-K sections and chunks.")
+    parser = argparse.ArgumentParser(description="Ingest SEC XBRL financials, 10-K sections, chunks and embeddings.")
     parser.add_argument("--ticker", help="Ingest a single ticker instead of all configured companies.")
-    parser.add_argument("--only", choices=["financials", "sections", "chunks"],
-                        help="Run one block only (default: financials, sections, then chunks).")
+    parser.add_argument("--only", choices=["financials", "sections", "chunks", "embeddings"],
+                        help="Run one block only (default: financials, sections, chunks, then embeddings).")
     parser.add_argument("--dry-run", action="store_true", help="Print the rows instead of loading them.")
     args = parser.parse_args()
 
@@ -80,6 +82,7 @@ def main() -> None:
     do_financials = args.only in (None, "financials")
     do_sections = args.only in (None, "sections")
     do_chunks = args.only in (None, "chunks")
+    do_embeddings = args.only in (None, "embeddings")
 
     try:
         if args.dry_run:
@@ -99,6 +102,10 @@ def main() -> None:
                     for ticker in tickers:
                         chunk_rows += chunks.collect_chunk_rows(conn, resolve_cik(ticker))
                 print_chunk_report(chunk_rows)
+            if do_embeddings:   # reads the DB only; the model is not loaded
+                with psycopg.connect(config.DATABASE_URL) as conn:
+                    for ticker in tickers:
+                        print(f"{ticker}: {len(embeddings.find_stale(conn, ticker))} chunks need embedding")
             return
 
         with psycopg.connect(config.DATABASE_URL) as conn:
@@ -114,6 +121,10 @@ def main() -> None:
                     sections.load_sections(cik, ticker, conn)
                 if do_chunks:
                     chunks.load_chunks(cik, ticker, conn)
+                if do_embeddings:
+                    r = embeddings.load_embeddings(conn, ticker)
+                    print(f"{ticker}: encoded {r['encoded']}, embedded {r['embedded']}, "
+                          f"missing {r['missing']}, norm {r['norm_min']}..{r['norm_max']}")
     except ValueError as e:
         # Includes SEC refusals (403). Stop at once: retrying a flagged IP prolongs the block.
         # Already-downloaded filings are cached, so a re-run resumes where this stopped.

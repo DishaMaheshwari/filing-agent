@@ -22,6 +22,7 @@ log = logging.getLogger(__name__)
 FORM = "10-K"
 
 SCHEMA_SQL = """
+CREATE EXTENSION IF NOT EXISTS vector;
 CREATE TABLE IF NOT EXISTS chunks (
     chunk_id     text    PRIMARY KEY,   -- <accession>:<item>:<chunk_index>, stable across re-runs
     ticker       text    NOT NULL,
@@ -37,11 +38,16 @@ CREATE TABLE IF NOT EXISTS chunks (
     embed_text   text    NOT NULL,      -- header + content without page furniture: what gets embedded
     embed_tokens integer NOT NULL,      -- tokens of embed_text as the model sees them (special tokens included)
     has_table    boolean NOT NULL,
+    embedding    vector(768),           -- bge-base-en-v1.5 document vector, L2-normalised; NULL = not embedded yet
+    embed_model  text,                  -- which model made the vector
+    embed_hash   text,                  -- sha256 of the embed_text that was embedded (staleness check)
     UNIQUE (accession_no, item, chunk_index),
     FOREIGN KEY (cik, accession_no, item)
         REFERENCES filing_sections (cik, accession, item) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS chunks_ticker_year_item ON chunks (ticker, fiscal_year, item);
+-- Cosine HNSW. Queries must order by `embedding <=> query` or Postgres silently ignores it.
+CREATE INDEX IF NOT EXISTS chunks_embedding_hnsw ON chunks USING hnsw (embedding vector_cosine_ops);
 """
 
 INSERT_SQL = """
