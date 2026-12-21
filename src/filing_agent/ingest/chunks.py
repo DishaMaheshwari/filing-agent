@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS chunks (
     embedding    vector(768),           -- bge-base-en-v1.5 document vector, L2-normalised; NULL = not embedded yet
     embed_model  text,                  -- which model made the vector
     embed_hash   text,                  -- sha256 of the embed_text that was embedded (staleness check)
+    fts          tsvector GENERATED ALWAYS AS (to_tsvector('english', embed_text)) STORED,  -- keyword search; Postgres keeps it current
     UNIQUE (accession_no, item, chunk_index),
     FOREIGN KEY (cik, accession_no, item)
         REFERENCES filing_sections (cik, accession, item) ON DELETE CASCADE
@@ -48,6 +49,7 @@ CREATE TABLE IF NOT EXISTS chunks (
 CREATE INDEX IF NOT EXISTS chunks_ticker_year_item ON chunks (ticker, fiscal_year, item);
 -- Cosine HNSW. Queries must order by `embedding <=> query` or Postgres silently ignores it.
 CREATE INDEX IF NOT EXISTS chunks_embedding_hnsw ON chunks USING hnsw (embedding vector_cosine_ops);
+CREATE INDEX IF NOT EXISTS chunks_fts_gin ON chunks USING gin (fts);
 """
 
 INSERT_SQL = """
