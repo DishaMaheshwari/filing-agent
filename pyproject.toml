@@ -12,6 +12,10 @@ dependencies = [
     "lxml",
     "regex",
     "semchunk",
+    "numpy",
+    "transformers",            # chunking.py loads the bge tokenizer from data/models
+    "sentence-transformers",   # embeddings; pulls in torch (see README for the CPU build)
+    "pgvector",                # psycopg adapter for the vector column
 ]
 
 [project.optional-dependencies]

@@ -59,6 +59,20 @@ cp .env.example .env     # add one LLM API key
 docker compose up
 ```
 
+### Local setup (ingestion and search)
+
+```bash
+python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
+pip install torch --index-url https://download.pytorch.org/whl/cpu   # CPU build; skip if you have CUDA torch
+pip install -e ".[dev]"
+python scripts/ingest.py --ticker MSFT                # financials, sections, chunks, embeddings
+python scripts/ask.py "How does Microsoft describe cloud revenue growth?" --ticker MSFT --fy 2024
+```
+
+Embeddings use `BAAI/bge-base-en-v1.5` (768 dimensions, normalised, cosine similarity). The model
+is downloaded once into `data/models/`; every later run is offline. Queries are embedded with
+bge's instruction prefix and documents without it. That asymmetry lives in `src/filing_agent/embed.py`.
+
 ## Documentation
 
 - [Design doc](docs/Design.md) — problem, users, architecture, decisions, rejected alternatives
