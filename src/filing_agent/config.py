@@ -19,6 +19,17 @@ COMPANIES: list[str] = [
 
 FISCAL_YEARS: list[int] = [2023, 2024]
 
+# Everyday names, so the SQL prompt can tell the model that "Walmart" means WMT. Checked against
+# the EDGAR entity names in the cached company facts on 2026-12-24. A test keeps the keys in step
+# with COMPANIES.
+COMPANY_NAMES: dict[str, str] = {
+    "MSFT": "Microsoft", "CRM": "Salesforce", "ADBE": "Adobe", "ORCL": "Oracle", "NOW": "ServiceNow",
+    "NVDA": "Nvidia", "INTC": "Intel", "AMD": "Advanced Micro Devices", "QCOM": "Qualcomm", "MU": "Micron Technology",
+    "WMT": "Walmart", "TGT": "Target", "COST": "Costco", "NKE": "Nike", "SBUX": "Starbucks",
+    "PFE": "Pfizer", "MRK": "Merck", "CVS": "CVS Health", "UNH": "UnitedHealth Group", "MRNA": "Moderna",
+    "CAT": "Caterpillar", "BA": "Boeing", "XOM": "Exxon Mobil", "CVX": "Chevron", "DE": "Deere",
+}
+
 # SEC requires a descriptive User-Agent with contact info on every request.
 # Set SEC_USER_AGENT="Your Name your@email.com" in .env.
 SEC_USER_AGENT: str = os.environ.get("SEC_USER_AGENT", "").strip()
@@ -52,6 +63,14 @@ SEC_DATA_URL: str = "https://data.sec.gov"
 DATABASE_URL: str = os.environ.get(
     "DATABASE_URL",
     "postgresql://filing:filing@localhost:5433/filing_agent",
+)
+
+# Model-written SQL runs as this role: SELECT on v_metrics and nothing else. It is created by
+# scripts/setup_readonly_role.py. Never point this at the superuser in DATABASE_URL.
+READONLY_ROLE: str = "filing_ro"
+READONLY_DATABASE_URL: str = os.environ.get(
+    "READONLY_DATABASE_URL",
+    f"postgresql://{READONLY_ROLE}:{READONLY_ROLE}@localhost:5433/filing_agent",
 )
 
 CONCEPT_MAP = {

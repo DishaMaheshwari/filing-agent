@@ -40,6 +40,51 @@ CREATE TABLE IF NOT EXISTS financials (
 -- tables created before these two columns existed
 ALTER TABLE financials ADD COLUMN IF NOT EXISTS value_accession text;
 ALTER TABLE financials ADD COLUMN IF NOT EXISTS value_filed_date date;
+
+DROP VIEW IF EXISTS v_metrics;
+CREATE VIEW v_metrics AS
+WITH pivot AS (
+    SELECT ticker, fiscal_year, period_end,
+           max(value_usd) FILTER (WHERE metric = 'revenue')          AS revenue,
+           max(value_usd) FILTER (WHERE metric = 'cost_of_revenue')  AS cost_of_revenue,
+           max(value_usd) FILTER (WHERE metric = 'operating_income') AS operating_income,
+           max(value_usd) FILTER (WHERE metric = 'net_income')       AS net_income
+    FROM financials
+    GROUP BY cik, ticker, fiscal_year, period_end
+)
+SELECT ticker, fiscal_year, period_end,
+       revenue,
+       cost_of_revenue,
+       revenue - cost_of_revenue                                  AS gross_profit,
+       operating_income,
+       net_income,
+       round((revenue - cost_of_revenue) / NULLIF(revenue, 0), 4) AS gross_margin,
+       round(operating_income            / NULLIF(revenue, 0), 4) AS operating_margin,
+       round(net_income                  / NULLIF(revenue, 0), 4) AS net_margin
+FROM pivot;
+
+COMMENT ON VIEW v_metrics IS 'One row per company and fiscal year, built from the financials table. fiscal_year is the company''s own fiscal-year label; period_end is the calendar date that year ended (they differ for companies such as Target, whose fiscal 2023 ended in February 2024). NULL means the company did not report the metric under a comparable XBRL tag. It never means zero. Amounts are US dollars. Margins are fractions rounded to 4 decimal places (0.4464 means 44.64 percent).';
+COMMENT ON COLUMN v_metrics.ticker IS 'Stock ticker symbol.';
+COMMENT ON COLUMN v_metrics.fiscal_year IS 'The company''s own fiscal-year label (for example NVDA FY2024 ended in January 2024). Not the calendar year.';
+COMMENT ON COLUMN v_metrics.period_end IS 'Last day of the fiscal year, as a calendar date.';
+COMMENT ON COLUMN v_metrics.revenue IS 'Total revenue for the fiscal year in USD. Taken from the first available tag of several revenue tags in the company filings.';
+COMMENT ON COLUMN v_metrics.cost_of_revenue IS 'Cost of revenue (cost of goods and services sold) in USD. NULL when the company does not report it under a comparable tag.';
+COMMENT ON COLUMN v_metrics.gross_profit IS 'revenue - cost_of_revenue, in USD. NULL when either is NULL.';
+COMMENT ON COLUMN v_metrics.operating_income IS 'Operating income (loss) in USD. NULL when the company does not report OperatingIncomeLoss.';
+COMMENT ON COLUMN v_metrics.net_income IS 'Net income (loss) attributable to the company, in USD. Taken from NetIncomeLoss, or from the available-to-common-stockholders tag where that is the only one reported.';
+COMMENT ON COLUMN v_metrics.gross_margin IS '(revenue - cost_of_revenue) / revenue, a fraction rounded to 4 decimal places (0.6976 means 69.76 percent). NULL when gross_profit or revenue is NULL.';
+COMMENT ON COLUMN v_metrics.operating_margin IS 'operating_income / revenue, a fraction rounded to 4 decimal places (0.4464 means 44.64 percent). NULL when operating_income or revenue is NULL.';
+COMMENT ON COLUMN v_metrics.net_margin IS 'net_income / revenue, a fraction rounded to 4 decimal places (0.3596 means 35.96 percent). NULL when net_income or revenue is NULL.';
+
+
+-- DROP VIEW above removes every grant on the view, so the read-only role gets its access back
+-- here. The role itself is created by scripts/setup_readonly_role.py; until then this does nothing.
+DO $$
+BEGIN
+    IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'filing_ro') THEN
+        GRANT SELECT ON v_metrics TO filing_ro;
+    END IF;
+END $$;
 """
 
 UPSERT_SQL = """
